@@ -2,14 +2,23 @@
 
 Reads the prebuilt aggregate DB (data/wrapped_<YEAR>.db, built by
 pt_webapp/build_wrapped.py). No scraping, no raw post data.
-Deep-linkable: ?user=<name> pre-loads a personal Wrapped.
+Deep-linkable: ?user=<name> pre-loads a personal Wrapped; ?year=<YYYY> picks the year
+(default: newest wrapped_<year>.db present in data/).
 """
 import streamlit as st
 import plotly.graph_objects as go
-import base64, datetime, html, json, os, sqlite3
+import base64, datetime, glob, html, json, os, re, sqlite3
 
-YEAR = 2025
-DB = os.path.join(os.path.dirname(__file__), "data", f"wrapped_{YEAR}.db")
+DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+YEARS = sorted((int(m.group(1)) for f in glob.glob(os.path.join(DATA_DIR, "wrapped_*.db"))
+                if (m := re.fullmatch(r"wrapped_(\d{4})\.db", os.path.basename(f)))),
+               reverse=True)
+if not YEARS:
+    st.error("Aggregate database missing — run build_wrapped.py first.")
+    st.stop()
+_qp_year = st.query_params.get("year", "")
+YEAR = int(_qp_year) if _qp_year.isdigit() and int(_qp_year) in YEARS else YEARS[0]
+DB = os.path.join(DATA_DIR, f"wrapped_{YEAR}.db")
 MEDAL_COLORS = ["#ffd166", "#c0c0cc", "#cd7f32", "#8a8a96", "#8a8a96"]
 
 st.set_page_config(page_title=f"PT Wrapped {YEAR}", page_icon="🌀", layout="centered")
@@ -126,22 +135,22 @@ def _fmt_day(iso):
 
 
 @st.cache_resource
-def _db():
-    return sqlite3.connect(DB, check_same_thread=False)
+def _db(db):
+    return sqlite3.connect(db, check_same_thread=False)
 
 
 @st.cache_data(ttl=600)
-def _meta():
+def _meta(db):
     try:
-        return dict(_db().execute("SELECT key, value FROM meta"))
+        return dict(_db(db).execute("SELECT key, value FROM meta"))
     except sqlite3.OperationalError:
         return {}
 
 
 @st.cache_data(ttl=600)
-def _top_threads():
+def _top_threads(db):
     # capped threads (all 499) rank by how fast they filled
-    return _db().execute(
+    return _db(db).execute(
         "SELECT subject, posts, started, hours FROM top_threads "
         "ORDER BY posts DESC, COALESCE(hours, 1e9) ASC").fetchall()
 
@@ -172,26 +181,26 @@ def _row(i, main, right, sub=""):
 
 
 @st.cache_data(ttl=600)
-def _table(sql):
+def _table(db, sql):
     try:
-        return _db().execute(sql).fetchall()
+        return _db(db).execute(sql).fetchall()
     except sqlite3.OperationalError:
         return []
 
 
 @st.cache_data(ttl=600)
-def _top_posters():
-    return _db().execute(
+def _top_posters(db):
+    return _db(db).execute(
         "SELECT username, posts FROM user_stats ORDER BY rank LIMIT 5").fetchall()
 
 
 @st.cache_data(ttl=600)
-def _user(name):
-    row = _db().execute(
+def _user(db, name):
+    row = _db(db).execute(
         "SELECT * FROM user_stats WHERE username = ? COLLATE NOCASE", (name,)).fetchone()
     if not row:
         return None
-    cols = [c[1] for c in _db().execute("PRAGMA table_info(user_stats)")]
+    cols = [c[1] for c in _db(db).execute("PRAGMA table_info(user_stats)")]
     return dict(zip(cols, row))
 
 
@@ -199,7 +208,7 @@ if not os.path.exists(DB):
     st.error("Aggregate database missing — run build_wrapped.py first.")
     st.stop()
 
-meta = _meta()
+meta = _meta(DB)
 # Guard against a stale/empty wrapped_<year>.db on the host (Streamlit Cloud can
 # serve an old copy across reboots) — show a clear note instead of a KeyError crash.
 if "total" not in meta:
@@ -211,9 +220,15 @@ if "total" not in meta:
              "is stale. Reboot the app, or just refresh in a few seconds.")
     st.stop()
 total, unique = int(meta["total"]), int(meta["unique"])
-n_posters = _db().execute("SELECT COUNT(*) FROM user_stats").fetchone()[0]
+n_posters = _db(DB).execute("SELECT COUNT(*) FROM user_stats").fetchone()[0]
 
 st.title(f"PT WRAPPED {YEAR}")
+if len(YEARS) > 1:
+    pick = st.radio("Year", YEARS, index=YEARS.index(YEAR), horizontal=True,
+                    label_visibility="collapsed")
+    if pick != YEAR:
+        st.query_params["year"] = str(pick)
+        st.rerun()
 st.markdown(_bg("wspsux", "side-right")
             + f'<div class="left-stack">{_img("wrestler", "")}{_img("trey", "")}</div>'
             + _polaroids(), unsafe_allow_html=True)
@@ -230,7 +245,7 @@ elif "user" in st.query_params:
     del st.query_params["user"]
 
 if username:
-    u = _user(username)
+    u = _user(DB, username)
     if u is None:
         st.warning(f"No {YEAR} posts found for '{username}'. Check the spelling — "
                    "lurkers don't get a Wrapped.")
@@ -374,7 +389,7 @@ if tt:
         _card("Hit the 499 cap", f"{cap_n:,}",
               f"{cap_n / tt * 100:.1f}% of new threads filled completely",
               accent="#ff8a3d")
-starters = _table("SELECT username, threads FROM top_starters ORDER BY rank")
+starters = _table(DB, "SELECT username, threads FROM top_starters ORDER BY rank")
 if starters:
     st.markdown("##### Most threads started")
     for i, (name, c) in enumerate(starters[:25]):
@@ -399,7 +414,7 @@ def _setlist_ok(subject):
 
 st.markdown("#### Fastest to 499")
 st.caption("PT locks every thread at the cap — these hit it fastest.")
-capped = sorted((t for t in _top_threads() if t[3] and _setlist_ok(t[0])),
+capped = sorted((t for t in _top_threads(DB) if t[3] and _setlist_ok(t[0])),
                 key=lambda t: t[3])
 for i, (subject, c, started, hours) in enumerate(capped[:30]):
     _row(i, html.escape(subject or "(unknown)"), _fmt_span(hours),
@@ -408,7 +423,7 @@ for i, (subject, c, started, hours) in enumerate(capped[:30]):
 if include_setlists:
     st.markdown("#### Biggest threads")
     st.caption("Setlist threads are exempt from the cap, so raw size means something here.")
-    big = [t for t in _top_threads() if t[1] > 510 and _setlist_ok(t[0])]
+    big = [t for t in _top_threads(DB) if t[1] > 510 and _setlist_ok(t[0])]
     for i, (subject, c, started, hours) in enumerate(big[:15]):
         _row(i, html.escape(subject or "(unknown)"), f"{c:,} posts",
              sub=f"started {started}" if started else "")
@@ -416,14 +431,14 @@ if include_setlists:
     st.markdown("#### Biggest single days")
     st.caption("Most posts dumped into one thread in one calendar day.")
     days = [(s, d, c) for s, d, c in
-            _table("SELECT subject, day, posts FROM thread_days ORDER BY rank")
+            _table(DB, "SELECT subject, day, posts FROM thread_days ORDER BY rank")
             if c < 495 or "setlist" in (s or "").lower()]
     for i, (subject, day, c) in enumerate(days[:15]):
         _row(i, html.escape(subject or "(unknown)"), f"{c:,} posts", sub=day)
 
 st.markdown("#### Highest Post Count")
 cols = st.columns(5)
-for i, ((name, c), col) in enumerate(zip(_top_posters(), cols)):
+for i, ((name, c), col) in enumerate(zip(_top_posters(DB), cols)):
     with col:
         st.markdown(
             f"""<div style="text-align:center;background:#14141c;border:1px solid #26262f;
@@ -438,4 +453,6 @@ for i, ((name, c), col) in enumerate(zip(_top_posters(), cols)):
 
 if int(meta["months_covered"]) < 12:
     st.caption(f"Data covers {meta['months_covered']}/12 months of {YEAR} so far.")
+elif meta["built_at"][:10] < f"{YEAR + 1}-01-01":
+    st.caption(f"{YEAR} isn't over yet: data runs through {_fmt_day(meta['built_at'][:10])}.")
 st.caption(f"Built from public PT data · {meta['built_at'][:10]}")
