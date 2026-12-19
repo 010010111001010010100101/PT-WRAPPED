@@ -204,7 +204,7 @@ st.caption(f"Every YouTube video posted on PT — {int(meta.get('videos', 0)):,}
 c1, c2 = st.columns(2)
 with c1:
     order = st.radio("Sort", ["Most shared", "Trending", "Newest", "Oldest", "Shuffle"],
-                     horizontal=True, label_visibility="collapsed")
+                     index=2, horizontal=True, label_visibility="collapsed")
 with c2:
     year = st.selectbox("Year", ["All years"] + _years(), label_visibility="collapsed",
                         disabled=order == "Trending")
