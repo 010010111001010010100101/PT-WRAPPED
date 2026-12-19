@@ -6,6 +6,7 @@ straight from YouTube in the visitor's browser.
 """
 import streamlit as st
 import datetime, html, os, random, sqlite3
+from urllib.parse import quote
 
 DB = os.path.join(os.path.dirname(__file__), "..", "data", "tube.db")
 PT = "https://www.phantasytour.com/bands/1/threads"
@@ -45,6 +46,8 @@ h1 {
 .vcard .meta a:hover { color:#9b8cff; }
 .vcard .thr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .vcard .cnt { color:#ff8a3d; font-weight:700; }
+a.usr { color:#e8e6e3 !important; font-weight:700; text-decoration:none; }
+a.usr:hover { color:#9b8cff !important; }
 </style>""", unsafe_allow_html=True)
 
 
@@ -79,8 +82,14 @@ def _latest():
     return _tdb().execute("SELECT MAX(date) FROM shares").fetchone()[0]
 
 
-def _where(year, poster, thread, since=None):
+def _where(year, poster, thread, since=None, q=""):
     clauses, args = [], []
+    words = q.split()[:6]
+    if words and _has_titles():
+        # every word must appear in the video title, any order
+        clauses.append("s.video_id IN (SELECT video_id FROM titles WHERE "
+                       + " AND ".join(["instr(lower(title), lower(?)) > 0"] * len(words)) + ")")
+        args += words
     if since:
         clauses.append("s.date >= ?")
         args.append(since)
@@ -97,9 +106,9 @@ def _where(year, poster, thread, since=None):
 
 
 @st.cache_data(ttl=600)
-def _videos(year, poster, thread, order):
+def _videos(year, poster, thread, order, q):
     """All matching videos as (id, shares, sharers, first, last), in display order."""
-    where, args = _where(year, poster, thread, _since(order))
+    where, args = _where(year, poster, thread, _since(order), q)
     sort = {"Most shared": "sharers DESC, shares DESC, last DESC",
             "Trending": "sharers DESC, shares DESC, last DESC",
             "Oldest": "first ASC",
@@ -120,9 +129,24 @@ def _since(order):
 
 
 @st.cache_data(ttl=600)
-def _context(video_id, year, poster, thread, order):
+def _sharers(video_id):
+    """Every share of one video, all years and filters: who, when, which thread."""
+    return _tdb().execute(
+        "SELECT s.username, s.shared_at, t.subject, t.slug, s.topic_id "
+        "FROM shares s JOIN threads t ON t.topic_id = s.topic_id "
+        "WHERE s.video_id = ? ORDER BY s.shared_at", (video_id,)).fetchall()
+
+
+def _ulink(name):
+    """Username that filters the page to that poster's shares."""
+    return (f'<a class="usr" href="?poster={quote(name)}" target="_self">'
+            f'{html.escape(name)}</a>')
+
+
+@st.cache_data(ttl=600)
+def _context(video_id, year, poster, thread, order, q):
     """The first matching share of a video: who, when, which thread, and its title."""
-    where, args = _where(year, poster, thread, _since(order))
+    where, args = _where(year, poster, thread, _since(order), q)
     where = (where + " AND" if where else " WHERE") + " s.video_id = ?"
     title, join = (("v.title", " LEFT JOIN titles v ON v.video_id = s.video_id")
                    if _has_titles() else ("NULL", ""))
@@ -154,7 +178,7 @@ def _tstamp():
 # reading the old file, so drop every cache when the file changes.
 _stamp, _mtime = _tstamp(), os.path.getmtime(DB)
 if _stamp["mtime"] != _mtime:
-    for f in (_tdb, _tmeta, _has_titles, _years, _latest, _videos, _context):
+    for f in (_tdb, _tmeta, _has_titles, _years, _latest, _videos, _context, _sharers):
         f.clear()
     _stamp["mtime"] = _mtime
 
@@ -184,26 +208,33 @@ with c1:
 with c2:
     year = st.selectbox("Year", ["All years"] + _years(), label_visibility="collapsed",
                         disabled=order == "Trending")
+q = st.text_input("Search videos", placeholder="🔎 Search video titles (e.g. tweezer, red rocks, kglw)…",
+                  label_visibility="collapsed").strip()[:80]
 c1, c2 = st.columns(2)
 with c1:
-    poster = st.text_input("Posted by", placeholder="Posted by (username)").strip()[:40]
+    # a clicked username arrives as ?poster=…; move it into the box, then drop it from the URL
+    if st.query_params.get("poster"):
+        st.session_state["tube_poster"] = st.query_params["poster"].strip()[:40]
+        del st.query_params["poster"]
+    poster = st.text_input("Posted by", placeholder="Posted by (username)",
+                           key="tube_poster").strip()[:40]
 with c2:
     thread = st.text_input("Thread", placeholder="Thread title contains…").strip()[:80]
 if order == "Trending":
     st.caption(f"Most shared in the last {TRENDING_DAYS} days of data "
                f"(through {_fmt(_latest())}).")
 
-vids = list(_videos(year, poster, thread, order))
+vids = list(_videos(year, poster, thread, order, q))
 if order == "Shuffle":
     if st.button("🔀 Shuffle again"):
         st.session_state["tube_seed"] = random.random()
     random.Random(st.session_state.setdefault("tube_seed", random.random())).shuffle(vids)
 
 if not vids:
-    st.info("No videos match. Try another poster, thread or year.")
+    st.info("No videos match. Try other words, poster, thread or year.")
     st.stop()
 
-filters = (year, poster, thread, order)
+filters = (year, poster, thread, order, q)
 if st.session_state.get("tube_filters") != filters:
     st.session_state["tube_filters"] = filters
     st.session_state["tube_page"] = 0
@@ -221,13 +252,13 @@ st.caption(f"{len(vids):,} videos · page {page + 1} of {pages:,}")
 chunk = vids[page * PER_PAGE:(page + 1) * PER_PAGE]
 cols = st.columns(COLS)
 for i, (vid, shares, sharers, first, last) in enumerate(chunk):
-    ctx = _context(vid, year, poster, thread, order)
+    ctx = _context(vid, year, poster, thread, order, q)
     who, when, subject, slug, tid, title = ctx if ctx else ("?", "", "", "", None, None)
     url = f"{PT}/{tid}/{slug}" if tid else "#"
     yt = f"https://www.youtube.com/watch?v={vid}"
     count = (f'<span class="cnt">{sharers:,} people</span> shared this'
-             if sharers > 1 else f"posted by <b>{html.escape(who)}</b>")
-    extra = f" · first by <b>{html.escape(who)}</b>" if sharers > 1 else ""
+             if sharers > 1 else f"posted by {_ulink(who)}")
+    extra = f" · first by {_ulink(who)}" if sharers > 1 and who != "?" else ""
     with cols[i % COLS]:
         st.markdown(
             f"""<div class="vcard">
@@ -241,9 +272,18 @@ for i, (vid, shares, sharers, first, last) in enumerate(chunk):
                   rel="noopener">{html.escape(subject or "(unknown thread)")}</a></div>
               </div></div>""",
             unsafe_allow_html=True)
-        if st.button("▶ Play here", key=f"play_{vid}"):
-            st.session_state["tube_playing"] = vid
-            st.rerun()
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button("▶ Play here", key=f"play_{vid}"):
+                st.session_state["tube_playing"] = vid
+                st.rerun()
+        if sharers > 1:
+            with b2, st.popover(f"👥 Who ({sharers})", help="Everyone who shared this video"):
+                st.markdown("<br>".join(
+                    f"{_ulink(u)} · {_fmt(ts)} · "
+                    f'<a href="{html.escape(f"{PT}/{t}/{sl}")}" target="_blank" rel="noopener">'
+                    f"{html.escape(subj or '(thread)')}</a>"
+                    for u, ts, subj, sl, t in _sharers(vid)), unsafe_allow_html=True)
 
 c1, c2, c3 = st.columns([1, 4, 1])
 with c1:
