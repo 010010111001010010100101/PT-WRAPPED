@@ -9,9 +9,11 @@ import datetime, html, os, random, sqlite3
 
 DB = os.path.join(os.path.dirname(__file__), "..", "data", "tube.db")
 PT = "https://www.phantasytour.com/bands/1/threads"
-PER_PAGE = 12
+PER_PAGE = 16
+COLS = 4
+TRENDING_DAYS = 30
 
-st.set_page_config(page_title="Phantube", page_icon="📺", layout="centered")
+st.set_page_config(page_title="Phantube", page_icon="📺", layout="wide")
 
 st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
@@ -21,7 +23,7 @@ h1 {
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     letter-spacing: -0.5px;
 }
-.block-container { padding-top: 2.2rem; max-width: 820px; }
+.block-container { padding-top: 2.2rem; max-width: 1400px; }
 [data-testid="stAppViewContainer"] {
     background:
         radial-gradient(620px at 12% 8%,  rgba(255,138,61,0.14), transparent 65%),
@@ -34,10 +36,14 @@ h1 {
          overflow:hidden; margin:6px 0 2px; }
 .vcard img { width:100%; display:block; aspect-ratio:16/9; object-fit:cover; }
 .vcard .body { padding:10px 14px; }
-.vcard .ctx { color:#e8e6e3; font-size:14px; line-height:1.35; }
+.vcard .ctx { color:#e8e6e3; font-size:14px; line-height:1.35;
+              display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .vcard .ctx a { color:#e8e6e3; text-decoration:none; }
 .vcard .ctx a:hover { color:#9b8cff; }
 .vcard .meta { color:#8a8a96; font-size:12px; margin-top:4px; }
+.vcard .meta a { color:#b9b7c4; text-decoration:none; }
+.vcard .meta a:hover { color:#9b8cff; }
+.vcard .thr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .vcard .cnt { color:#ff8a3d; font-weight:700; }
 </style>""", unsafe_allow_html=True)
 
@@ -56,14 +62,29 @@ def _tmeta():
 
 
 @st.cache_data
+def _has_titles():
+    """Older tube.db builds have no titles table; cards then fall back to thread names."""
+    return _tdb().execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'titles'").fetchone() is not None
+
+
+@st.cache_data
 def _years():
     return [r[0] for r in _tdb().execute(
         "SELECT DISTINCT substr(date, 1, 4) FROM shares ORDER BY 1 DESC")]
 
 
-def _where(year, poster, thread):
+@st.cache_data
+def _latest():
+    return _tdb().execute("SELECT MAX(date) FROM shares").fetchone()[0]
+
+
+def _where(year, poster, thread, since=None):
     clauses, args = [], []
-    if year != "All years":
+    if since:
+        clauses.append("s.date >= ?")
+        args.append(since)
+    elif year != "All years":
         clauses.append("s.date BETWEEN ? AND ?")
         args += [f"{year}-01-01", f"{year}-12-31"]
     if poster:
@@ -78,8 +99,10 @@ def _where(year, poster, thread):
 @st.cache_data(ttl=600)
 def _videos(year, poster, thread, order):
     """All matching videos as (id, shares, sharers, first, last), in display order."""
-    where, args = _where(year, poster, thread)
+    where, args = _where(year, poster, thread, _since(order))
     sort = {"Most shared": "sharers DESC, shares DESC, last DESC",
+            "Trending": "sharers DESC, shares DESC, last DESC",
+            "Oldest": "first ASC",
             "Newest": "last DESC"}.get(order, "last DESC")
     return _tdb().execute(
         "SELECT s.video_id, COUNT(*) shares, COUNT(DISTINCT s.username) sharers, "
@@ -88,14 +111,24 @@ def _videos(year, poster, thread, order):
         f"{where} GROUP BY s.video_id ORDER BY {sort}", args).fetchall()
 
 
+def _since(order):
+    """Trending looks at the last TRENDING_DAYS of data, whatever the year filter says."""
+    if order != "Trending":
+        return None
+    d = datetime.date.fromisoformat(_latest()) - datetime.timedelta(days=TRENDING_DAYS)
+    return d.isoformat()
+
+
 @st.cache_data(ttl=600)
-def _context(video_id, year, poster, thread):
-    """The first matching share of a video: who posted it, when, in which thread."""
-    where, args = _where(year, poster, thread)
+def _context(video_id, year, poster, thread, order):
+    """The first matching share of a video: who, when, which thread, and its title."""
+    where, args = _where(year, poster, thread, _since(order))
     where = (where + " AND" if where else " WHERE") + " s.video_id = ?"
+    title, join = (("v.title", " LEFT JOIN titles v ON v.video_id = s.video_id")
+                   if _has_titles() else ("NULL", ""))
     return _tdb().execute(
-        "SELECT s.username, s.shared_at, t.subject, t.slug, s.topic_id "
-        "FROM shares s JOIN threads t ON t.topic_id = s.topic_id"
+        f"SELECT s.username, s.shared_at, t.subject, t.slug, s.topic_id, {title} "
+        f"FROM shares s JOIN threads t ON t.topic_id = s.topic_id{join}"
         f"{where} ORDER BY s.shared_at LIMIT 1", args + [video_id]).fetchone()
 
 
@@ -131,15 +164,19 @@ st.caption(f"Every YouTube video posted on PT — {int(meta.get('videos', 0)):,}
 
 c1, c2 = st.columns(2)
 with c1:
-    order = st.radio("Sort", ["Most shared", "Newest", "Shuffle"], horizontal=True,
-                     label_visibility="collapsed")
+    order = st.radio("Sort", ["Most shared", "Trending", "Newest", "Oldest", "Shuffle"],
+                     horizontal=True, label_visibility="collapsed")
 with c2:
-    year = st.selectbox("Year", ["All years"] + _years(), label_visibility="collapsed")
+    year = st.selectbox("Year", ["All years"] + _years(), label_visibility="collapsed",
+                        disabled=order == "Trending")
 c1, c2 = st.columns(2)
 with c1:
     poster = st.text_input("Posted by", placeholder="Posted by (username)").strip()[:40]
 with c2:
     thread = st.text_input("Thread", placeholder="Thread title contains…").strip()[:80]
+if order == "Trending":
+    st.caption(f"Most shared in the last {TRENDING_DAYS} days of data "
+               f"(through {_fmt(_latest())}).")
 
 vids = list(_videos(year, poster, thread, order))
 if order == "Shuffle":
@@ -167,30 +204,33 @@ if playing:
 
 st.caption(f"{len(vids):,} videos · page {page + 1} of {pages:,}")
 chunk = vids[page * PER_PAGE:(page + 1) * PER_PAGE]
-cols = st.columns(2)
+cols = st.columns(COLS)
 for i, (vid, shares, sharers, first, last) in enumerate(chunk):
-    ctx = _context(vid, year, poster, thread)
-    who, when, subject, slug, tid = ctx if ctx else ("?", "", "", "", None)
+    ctx = _context(vid, year, poster, thread, order)
+    who, when, subject, slug, tid, title = ctx if ctx else ("?", "", "", "", None, None)
     url = f"{PT}/{tid}/{slug}" if tid else "#"
+    yt = f"https://www.youtube.com/watch?v={vid}"
     count = (f'<span class="cnt">{sharers:,} people</span> shared this'
              if sharers > 1 else f"posted by <b>{html.escape(who)}</b>")
     extra = f" · first by <b>{html.escape(who)}</b>" if sharers > 1 else ""
-    with cols[i % 2]:
+    with cols[i % COLS]:
         st.markdown(
             f"""<div class="vcard">
-              <a href="https://www.youtube.com/watch?v={vid}" target="_blank" rel="noopener">
+              <a href="{yt}" target="_blank" rel="noopener">
                 <img src="https://i.ytimg.com/vi/{vid}/mqdefault.jpg" alt="" loading="lazy"></a>
               <div class="body">
-                <div class="ctx"><a href="{html.escape(url)}" target="_blank" rel="noopener">
-                  {html.escape(subject or "(unknown thread)")}</a></div>
+                <div class="ctx"><a href="{yt}" target="_blank" rel="noopener">
+                  {html.escape(title or subject or "(untitled video)")}</a></div>
                 <div class="meta">{count}{extra} · {_fmt(when)}</div>
+                <div class="meta thr">in <a href="{html.escape(url)}" target="_blank"
+                  rel="noopener">{html.escape(subject or "(unknown thread)")}</a></div>
               </div></div>""",
             unsafe_allow_html=True)
         if st.button("▶ Play here", key=f"play_{vid}"):
             st.session_state["tube_playing"] = vid
             st.rerun()
 
-c1, c2, c3 = st.columns([1, 2, 1])
+c1, c2, c3 = st.columns([1, 4, 1])
 with c1:
     if page > 0 and st.button("← Prev"):
         st.session_state["tube_page"] = page - 1
