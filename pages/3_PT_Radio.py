@@ -1,4 +1,4 @@
-"""Phan Radio — every Spotify / SoundCloud / Bandcamp / archive.org / phish.in / Relisten
+"""PT Radio — every Spotify / SoundCloud / Bandcamp / archive.org / phish.in / Relisten
 link shared on PT, browsable like Phantube.
 
 Reads data/audio.db (built by pt_webapp/build_audio.py): item ids, titles, and who shared
@@ -24,7 +24,7 @@ SOURCES = {  # key: (label, colour)
     "soundcloud": ("SoundCloud", "#ff5500"),
 }
 
-st.set_page_config(page_title="Phan Radio", page_icon="📻", layout="wide")
+st.set_page_config(page_title="PT Radio", page_icon="📻", layout="wide")
 
 st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
@@ -191,7 +191,7 @@ def _fmt(ts):
 
 
 if not os.path.exists(DB):
-    st.error("Phan Radio data missing — run build_audio.py first.")
+    st.error("PT Radio data missing — run build_audio.py first.")
     st.stop()
 
 
@@ -211,7 +211,7 @@ if not _rdb().execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='items'").fetchone():
     _rmeta.clear()
     _rdb.clear()
-    st.error("Phan Radio data is present but empty on this host — the deployed copy "
+    st.error("PT Radio data is present but empty on this host — the deployed copy "
              "is stale. Reboot the app, or just refresh in a few seconds.")
     st.stop()
 
@@ -220,7 +220,7 @@ try:
     st.page_link("app.py", label="← Back to PT Wrapped")
 except Exception:
     st.markdown("[← Back to PT Wrapped](/)")
-st.title("Phan Radio")
+st.title("PT Radio")
 st.caption(f"Every show, album and track link posted on PT — {int(meta.get('items', 0)):,} "
            f"from {int(meta.get('shares', 0)):,} shares since {_fmt(meta.get('from', ''))}: "
            "phish.in, Relisten, archive.org, Bandcamp, Spotify and SoundCloud. "
