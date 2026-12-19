@@ -71,8 +71,8 @@ h1 {
 }
 /* left gutter — stacked sticker collage (wrestler, then Trey) */
 .left-stack {
-    position: fixed; top: 16px; left: 12px; z-index: 0;
-    width: min(calc((100vw - 820px) / 2 - 16px), 380px);
+    position: fixed; top: 16px; left: calc(var(--sb) + 12px); z-index: 0;
+    width: min(calc((100vw - var(--sb) - 820px) / 2 - 16px), 380px);
     display: flex; flex-direction: column; gap: 18px;
     opacity: 0.82;
 }
@@ -84,6 +84,12 @@ h1 {
 .left-stack img:nth-child(1) { transform: rotate(-4deg); }
 .left-stack img:nth-child(2) { transform: rotate(3deg); }
 @media (max-width: 1100px) { .side-right, .left-stack { display: none; } }
+/* the page-nav sidebar would cover the left stack: shift it past the sidebar */
+:root { --sb: 0px; }
+body:has(section[data-testid="stSidebar"][aria-expanded="true"]) { --sb: 300px; }
+@media (max-width: 1400px) {
+    body:has(section[data-testid="stSidebar"][aria-expanded="true"]) .left-stack { display: none; }
+}
 </style>""", unsafe_allow_html=True)
 
 
