@@ -143,6 +143,21 @@ def _fmt(ts):
 if not os.path.exists(DB):
     st.error("Phantube data missing — run build_tube.py first.")
     st.stop()
+
+
+@st.cache_resource
+def _tstamp():
+    return {"mtime": None}
+
+
+# A redeploy swaps tube.db under the running process; the cached connection would keep
+# reading the old file, so drop every cache when the file changes.
+_stamp, _mtime = _tstamp(), os.path.getmtime(DB)
+if _stamp["mtime"] != _mtime:
+    for f in (_tdb, _tmeta, _has_titles, _years, _latest, _videos, _context):
+        f.clear()
+    _stamp["mtime"] = _mtime
+
 if not _tdb().execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='videos'").fetchone():
     # transient empty read (boot race / mid-sync): don't freeze it in cache
