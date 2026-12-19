@@ -204,6 +204,87 @@ def _user(db, name):
     return dict(zip(cols, row))
 
 
+@st.cache_data(ttl=600)
+def _one(db, table, name):
+    """One user's row from a per-user table, or None if the table isn't in this year's DB."""
+    try:
+        cols = [c[1] for c in _db(db).execute(f"PRAGMA table_info({table})")]
+        row = _db(db).execute(f"SELECT * FROM {table} WHERE username = ? COLLATE NOCASE",
+                              (name,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return dict(zip(cols, row)) if row else None
+
+
+def _chips(items, color):
+    return "".join(
+        f'<span style="display:inline-block;background:#1b1b2a;border:1px solid #2e2e3a;'
+        f'border-radius:999px;padding:4px 12px;margin:3px;color:{color};font-size:14px;">'
+        f'{html.escape(str(w))}</span>' for w in items)
+
+
+def _mini_rows(pairs, color, unit):
+    for name, n in pairs:
+        st.markdown(
+            f"""<div style="display:flex;gap:10px;background:#14141c;border:1px solid #26262f;
+                border-radius:10px;padding:8px 14px;margin:5px 0;">
+              <div style="flex:1;color:#e8e6e3;font-size:14px;">{html.escape(name)}</div>
+              <div style="color:{color};font-weight:700;white-space:nowrap;">{n:,} {unit}</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+
+def _render_people(soc):
+    st.markdown("##### Your people")
+    st.caption("Built from PT quotes: every [quote] is someone you couldn't let slide.")
+    c1, c2 = st.columns(2)
+    with c1:
+        _card("You quoted others", f"{soc['quotes_given']:,}", "times you replied with a quote",
+              accent="#5ce0c0")
+    with c2:
+        _card("Others quoted you", f"{soc['quotes_received']:,}", "times someone came at you",
+              accent="#ff5c8a")
+    if soc["rival"]:
+        _card("Your rival", html.escape(soc["rival"]),
+              f"you quoted them {soc['rival_given']:,}× · they quoted you "
+              f"{soc['rival_received']:,}×", accent="#ffd166")
+    c1, c2 = st.columns(2)
+    with c1:
+        top = json.loads(soc["top_quoted"] or "[]")
+        if top:
+            st.markdown("###### You couldn't stop replying to")
+            _mini_rows(top, "#5ce0c0", "quotes")
+    with c2:
+        fans = json.loads(soc["top_quoters"] or "[]")
+        if fans:
+            st.markdown("###### Your biggest fans (or haters)")
+            _mini_rows(fans, "#ff5c8a", "quotes")
+
+
+def _render_words(w):
+    st.markdown("##### Your words")
+    sig = [x for x, _ in json.loads(w["signature"] or "[]")]
+    phrases = [x for x, _ in json.loads(w["phrases"] or "[]")]
+    if sig:
+        st.caption("Words you use way more than the rest of PT does.")
+        st.markdown(_chips(sig, "#9b8cff"), unsafe_allow_html=True)
+    if phrases:
+        st.markdown(_chips(phrases, "#ffd166"), unsafe_allow_html=True)
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        _card("Words per post", f"{w['words_per_post']:.0f}", "not counting quotes",
+              accent="#9b8cff")
+    with c2:
+        _card("ALL CAPS", f"{w['caps']:,}", "shouted words", accent="#ff8a3d")
+    with c3:
+        _card("lol / lmao", f"{w['lols']:,}", "times you laughed", accent="#5ce0c0")
+    emoji = "".join(e for e, _ in json.loads(w["emoji"] or "[]"))
+    _card("Potty mouth", f"{w['profanity_per_100']:.1f}",
+          f"swears per 100 posts · {w['profanity']:,} total"
+          + (f" · favourite emoji {html.escape(emoji)}" if emoji else ""), accent="#ff5c8a")
+
+
 if not os.path.exists(DB):
     st.error("Aggregate database missing — run build_wrapped.py first.")
     st.stop()
@@ -371,6 +452,12 @@ if username:
             )
             st.plotly_chart(fig, use_container_width=True,
                             config={"displayModeBar": False})
+        soc = _one(DB, "user_social", u["username"])
+        if soc:
+            _render_people(soc)
+        words = _one(DB, "user_words", u["username"])
+        if words:
+            _render_words(words)
         st.caption("Share your Wrapped: copy this page's URL — it links straight to you.")
     st.divider()
 
@@ -450,6 +537,40 @@ for i, ((name, c), col) in enumerate(zip(_top_posters(DB), cols)):
             </div>""",
             unsafe_allow_html=True,
         )
+
+quoted = _table(DB, "SELECT username, received, per_post FROM most_quoted ORDER BY rank")
+if quoted:
+    st.markdown("#### Most quoted")
+    st.caption("Who the board couldn't stop replying to.")
+    for i, (name, n, pp) in enumerate(quoted[:10]):
+        _row(i, f"<b>{html.escape(name)}</b>", f"{n:,} quotes", sub=f"{pp:.2f} per post")
+
+feuds = _table(DB, "SELECT a, b, a_to_b, b_to_a FROM feuds ORDER BY rank")
+if feuds:
+    st.markdown("#### Feuds of the year")
+    st.caption("The most back-and-forth quoting between two posters.")
+    for i, (a, b, ab, ba) in enumerate(feuds[:10]):
+        _row(i, f"<b>{html.escape(a)}</b> vs <b>{html.escape(b)}</b>", f"{ab + ba:,} quotes",
+             sub=f"{ab:,} → · ← {ba:,}")
+
+rising = _table(DB, "SELECT term, this_year, last_year FROM rising_terms ORDER BY rank")
+if rising:
+    st.markdown("#### Words of the year")
+    st.caption(f"What PT talked about way more in {YEAR} than in {YEAR - 1}.")
+    for i, (term, n, prev_n) in enumerate(rising[:10]):
+        _row(i, html.escape(term), f"{n:,} mentions", sub=f"{prev_n:,} in {YEAR - 1}")
+
+months = _table(DB, "SELECT month, terms FROM month_terms ORDER BY month")
+if months:
+    st.markdown("#### Month by month")
+    st.caption("The words that spiked each month.")
+    for m, terms in months:
+        label = datetime.date.fromisoformat(m + "-01").strftime("%B")
+        st.markdown(
+            f'<div style="margin:6px 0;"><span style="display:inline-block;width:100px;'
+            f'color:#8a8a96;">{label}</span>'
+            f'{_chips([t for t, _ in json.loads(terms)[:4]], "#e8e6e3")}</div>',
+            unsafe_allow_html=True)
 
 if int(meta["months_covered"]) < 12:
     st.caption(f"Data covers {meta['months_covered']}/12 months of {YEAR} so far.")
